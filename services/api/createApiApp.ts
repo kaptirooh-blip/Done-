@@ -5,7 +5,7 @@ import { AuditService } from '../audit/auditService.ts';
 import { IdentityService } from '../identity/identityService.ts';
 import { SessionManager } from '../session-manager/sessionManager.ts';
 import { SearchService } from '../search/searchService.ts';
-import { SessionGateway } from '../session-gateway/sessionGateway.ts';
+import { SessionGateway, type ClientCommand } from '../session-gateway/sessionGateway.ts';
 import { VaultService } from '../vault/vaultService.ts';
 import { DownloadVaultService } from '../security/downloadVaultService.ts';
 import { IntelligenceService } from '../intelligence/intelligenceService.ts';
@@ -103,7 +103,8 @@ export function createRoohBrowserBackend(options?: {
   // Hardened HTTP security headers without breaking AI Studio preview iframe framing & zero referrer/IP leak
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    // Embedded players (YouTube, Streamtape, etc.) refuse to play without at least the origin.
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     next();
   });
@@ -382,6 +383,50 @@ export function createRoohBrowserBackend(options?: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Ticket error';
       res.status(msg.startsWith('FORBIDDEN:') ? 403 : 400).json({ error: msg });
+    }
+  });
+
+  const HTTP_SESSION_COMMANDS = new Set([
+    'navigate',
+    'search',
+    'newTab',
+    'closeTab',
+    'switchTab',
+    'back',
+    'forward',
+    'reload',
+    'requestDownload',
+    'uploadFile',
+    'updateSilencePolicy',
+    'restoreSnapshot',
+    'ping',
+  ]);
+
+  app.get('/api/v1/sessions/:sessionId/viewport', requireAuth, (req: AuthenticatedRequest, res) => {
+    const session = sessionManager.getOwnedSession(req.params.sessionId, req.auth!.user.id);
+    if (!session || session.sessionStatus !== 'active') {
+      res.status(410).json({ error: 'Session expired or revoked.' });
+      return;
+    }
+    res.json({ state: sessionGateway.getViewportState(session) });
+  });
+
+  app.post('/api/v1/sessions/:sessionId/command', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const session = sessionManager.getOwnedSession(req.params.sessionId, req.auth!.user.id);
+    if (!session || session.sessionStatus !== 'active') {
+      res.status(410).json({ error: 'Session expired or revoked.' });
+      return;
+    }
+    const cmd = req.body as ClientCommand | undefined;
+    if (!cmd || typeof cmd.type !== 'string' || !HTTP_SESSION_COMMANDS.has(cmd.type)) {
+      res.status(400).json({ error: 'Unsupported session command.' });
+      return;
+    }
+    try {
+      const state = await sessionGateway.executeHttpCommand(session, cmd);
+      res.json({ state });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Session command failed.' });
     }
   });
 

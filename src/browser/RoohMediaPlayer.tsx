@@ -206,6 +206,10 @@ export const RoohMediaPlayer: React.FC<RoohMediaPlayerProps> = ({ token, page, o
     // Prevent indefinite loading spinner if upstream hangs
     const watchdog = window.setTimeout(() => {
       if (vid.readyState < 2) {
+        if (customEmbedUrl) {
+          setPlayerMode('youtube');
+          return;
+        }
         const diag = classifyPlaybackFailure({
           mediaErrorCode: 2,
           reason: 'Timed out waiting for stream buffer.',
@@ -650,10 +654,10 @@ export const RoohMediaPlayer: React.FC<RoohMediaPlayerProps> = ({ token, page, o
             src={
               customEmbedUrl ||
               page.embedUrl ||
-              `https://www.youtube-nocookie.com/embed/${page.youtubeVideoId}?autoplay=1&enablejsapi=1`
+              `https://www.youtube-nocookie.com/embed/${page.youtubeVideoId}?autoplay=1&playsinline=1&rel=0`
             }
             title={currentTitle || page.title}
-            referrerPolicy="no-referrer"
+            referrerPolicy="strict-origin-when-cross-origin"
             allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
             allowFullScreen
             className="w-full h-full border-0"

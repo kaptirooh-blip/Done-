@@ -42,12 +42,18 @@ export function extractYouTubeVideoId(rawUrl: string): string | null {
   }
 }
 
+// YouTube rejects embeds without a Referer (Error 153), so the embedding page must use a
+// referrer policy that sends at least the origin (strict-origin-when-cross-origin).
+export function buildYouTubeEmbedUrl(videoId: string): string {
+  return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&playsinline=1&rel=0&modestbranding=1`;
+}
+
 export function deriveKnownEmbedUrl(rawUrl: string): { embedUrl: string; platform: string } | null {
   try {
     const ytId = extractYouTubeVideoId(rawUrl);
     if (ytId) {
       return {
-        embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`,
+        embedUrl: buildYouTubeEmbedUrl(ytId),
         platform: 'YouTube',
       };
     }
@@ -647,7 +653,7 @@ export async function resolveRemoteMedia(rawInput: string, token?: string): Prom
   // Fast path for YouTube links (supports watch, shorts, live, youtu.be)
   const ytId = extractYouTubeVideoId(verdict.normalizedUrl);
   if (ytId) {
-    const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`;
+    const embedUrl = buildYouTubeEmbedUrl(ytId);
     let title = `YouTube Stream (${ytId})`;
     try {
       const oembedRes = await fetch(
@@ -745,7 +751,10 @@ export async function resolveRemoteMedia(rawInput: string, token?: string): Prom
       cleanContentType === 'application/vnd.apple.mpegurl' ||
       cleanContentType === 'application/x-mpegurl' ||
       cleanContentType === 'application/dash+xml' ||
-      /\.(?:mp4|webm|m3u8|mpd|mov|m4v|ogv)(?:[?#]|$)/i.test(currentUrl)
+      // Host share links like streamtape.com/v/ID/name.mp4 are HTML pages, not media files.
+      (!knownEmbed &&
+        !cleanContentType.includes('html') &&
+        /\.(?:mp4|webm|m3u8|mpd|mov|m4v|ogv)(?:[?#]|$)/i.test(currentUrl))
     ) {
       const proxyUrl = buildMediaProxyPath(currentUrl, token);
       return {
@@ -841,7 +850,9 @@ export async function resolveRemoteMedia(rawInput: string, token?: string): Prom
     const embeds = extracted.embeds;
 
     const primaryVideo = proxiedVideos[0];
-    const primaryEmbed = embeds[0] || (knownEmbed ? { url: knownEmbed.embedUrl, kind: 'embed' as const, title: extracted.title } : undefined);
+    const primaryEmbed =
+      (knownEmbed ? { url: knownEmbed.embedUrl, kind: 'embed' as const, title: extracted.title } : undefined) ||
+      embeds[0];
     const primaryAudio = proxiedAudios[0];
     const primaryImage = proxiedImages[0];
 
@@ -852,7 +863,7 @@ export async function resolveRemoteMedia(rawInput: string, token?: string): Prom
 
     // If high-confidence embed exists and videos are empty or only loose regex matches, prefer embed
     const isLooseVideo = primaryVideo?.quality === 'Detected Media';
-    if (primaryEmbed && (isLooseVideo || proxiedVideos.length === 0)) {
+    if (primaryEmbed && (knownEmbed || isLooseVideo || proxiedVideos.length === 0)) {
       kind = 'embed';
       primaryUrl = primaryEmbed.url;
       embedUrl = primaryEmbed.url;

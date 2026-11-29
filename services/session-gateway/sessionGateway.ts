@@ -30,12 +30,13 @@ import type { V2UltimateService } from '../continuity/v2UltimateService.ts';
 import {
   BROWSER_USER_AGENT,
   buildMediaProxyPath,
+  buildYouTubeEmbedUrl,
   deriveKnownEmbedUrl,
   extractEmbeddedMediaFromHtml,
   extractYouTubeVideoId,
 } from '../media/mediaResolver.ts';
 
-interface ClientCommand {
+export interface ClientCommand {
   type:
     | 'navigate'
     | 'search'
@@ -412,6 +413,16 @@ export class SessionGateway {
     return wss;
   }
 
+  // HTTP transport for hosts without WebSocket support (e.g. Vercel Functions).
+  getViewportState(session: BrowserSessionRecord): RemoteViewportState {
+    return this.getOrInitializeState(session);
+  }
+
+  async executeHttpCommand(session: BrowserSessionRecord, cmd: ClientCommand): Promise<RemoteViewportState> {
+    await this.handleCommand(session, cmd);
+    return this.getOrInitializeState(session);
+  }
+
   disconnectSession(sessionId: string, reason: string): void {
     const sockets = this.sessionSockets.get(sessionId);
     if (sockets) {
@@ -731,7 +742,7 @@ export class SessionGateway {
     // Fast path for YouTube links (supports watch, shorts, live, youtu.be)
     const ytId = extractYouTubeVideoId(check.normalizedUrl);
     if (ytId) {
-      const embedUrl = `https://www.youtube-nocookie.com/embed/${ytId}?autoplay=1&rel=0`;
+      const embedUrl = buildYouTubeEmbedUrl(ytId);
       return {
         title: `${check.hostname} — YouTube Stream`,
         url: check.normalizedUrl,
@@ -871,7 +882,10 @@ export class SessionGateway {
         cleanType === 'application/vnd.apple.mpegurl' ||
         cleanType === 'application/x-mpegurl' ||
         cleanType === 'application/dash+xml' ||
-        /\.(?:mp4|webm|m3u8|mpd|mov|m4v|mp3|wav|ogg|aac)(?:[?#]|$)/i.test(currentUrl)
+        // Host share links like streamtape.com/v/ID/name.mp4 are HTML pages, not media files.
+        (!knownEmbed &&
+          !cleanType.includes('html') &&
+          /\.(?:mp4|webm|m3u8|mpd|mov|m4v|mp3|wav|ogg|aac)(?:[?#]|$)/i.test(currentUrl))
       ) {
         const proxyMedia = buildMediaProxyPath(currentUrl);
         const isAudio = cleanType.startsWith('audio/') || /\.(?:mp3|wav|ogg|aac)(?:[?#]|$)/i.test(currentUrl);
@@ -965,11 +979,14 @@ export class SessionGateway {
             .slice(0, 16)
             .map((img) => buildMediaProxyPath(img.url, undefined, currentUrl));
           const primaryVideo = media.videos[0];
-          const primaryEmbed = media.embeds[0]?.url || knownEmbed?.embedUrl;
+          // The host's own player is the most reliable source: scraped stream URLs are often
+          // signed for the server IP or obfuscated. Direct streams remain as an alternate mode.
+          const primaryEmbed = knownEmbed?.embedUrl || media.embeds[0]?.url;
+          const preferEmbed = Boolean(knownEmbed) || !primaryVideo;
 
           if (primaryVideo || primaryEmbed) {
             readable.isVideoStream = true;
-            readable.mediaType = primaryVideo ? 'video' : 'embed';
+            readable.mediaType = preferEmbed && primaryEmbed ? 'embed' : 'video';
             readable.videoSourceUrl = primaryVideo
               ? buildMediaProxyPath(primaryVideo.url, undefined, currentUrl)
               : primaryEmbed;
