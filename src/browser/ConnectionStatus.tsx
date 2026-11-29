@@ -6,12 +6,14 @@ interface ConnectionStatusProps {
   session: BrowserSessionRecord;
   wsStatus: 'connecting' | 'connected' | 'disconnected' | 'terminated';
   lastInteraction: string;
+  transport?: 'ws' | 'http';
 }
 
 export const ConnectionStatus: React.FC<ConnectionStatusProps> = ({
   session,
   wsStatus,
   lastInteraction,
+  transport = 'ws',
 }) => {
   const [remainingText, setRemainingText] = useState('--:--');
 
@@ -41,7 +43,16 @@ export const ConnectionStatus: React.FC<ConnectionStatusProps> = ({
             }`}
           />
           <span>
-            WSS {wsStatus === 'connected' ? 'Connected' : wsStatus === 'connecting' ? 'Connecting' : 'Closed'}
+            {transport === 'http' ? 'HTTPS' : 'WSS'}{' '}
+            {wsStatus === 'connected'
+              ? transport === 'http'
+                ? 'Live (Fallback)'
+                : 'Connected'
+              : wsStatus === 'connecting'
+                ? 'Connecting'
+                : wsStatus === 'terminated'
+                  ? 'Terminated'
+                  : 'Reconnecting'}
           </span>
         </span>
 

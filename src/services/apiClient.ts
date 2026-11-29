@@ -15,6 +15,7 @@ import type {
   OfflinePackageRecord,
   PermissionCorePolicy,
   RemotePageContent,
+  RemoteViewportState,
   ResearchCapsule,
   ResolvedMediaPayload,
   RoohDropRecord,
@@ -266,6 +267,22 @@ export const apiClient = {
     return requestJson<ConnectTicketResponse>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/connect-ticket`,
       { method: 'POST' },
+      token
+    );
+  },
+
+  getViewportState(token: string, sessionId: string) {
+    return requestJson<{ state: RemoteViewportState }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/viewport`,
+      {},
+      token
+    );
+  },
+
+  sendSessionCommand(token: string, sessionId: string, cmd: Record<string, unknown>) {
+    return requestJson<{ state: RemoteViewportState }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/command`,
+      { method: 'POST', body: JSON.stringify(cmd) },
       token
     );
   },

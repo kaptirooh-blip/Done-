@@ -1076,7 +1076,7 @@ export const RoohUniversalPlayer: React.FC<RoohUniversalPlayerProps> = ({
               key={activeMediaUrl}
               src={activeMediaUrl}
               title={mediaTitle}
-              referrerPolicy="no-referrer"
+              referrerPolicy="strict-origin-when-cross-origin"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen; web-share"
               allowFullScreen
               className="w-full h-full border-0"

@@ -82,6 +82,9 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
   const [homeQuery, setHomeQuery] = useState('');
   const [sealingMedia, setSealingMedia] = useState(false);
   const [sealedNotice, setSealedNotice] = useState<RoohSealedMediaResult | null>(null);
+  const [transport, setTransport] = useState<'ws' | 'http'>('ws');
+  const [connectAttempt, setConnectAttempt] = useState(0);
+  const transportRef = useRef<'ws' | 'http'>('ws');
   const wsRef = useRef<WebSocket | null>(null);
   const viewportScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -105,14 +108,69 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
     }
   }, [showTransferPanel, viewportState?.transfers.length, token]);
 
+  const handleSessionEnded = (reason: string) => {
+    setWsStatus('terminated');
+    setTerminationNotice(reason);
+    onSessionChanged(null);
+    onSessionEventsUpdated();
+  };
+
+  const sendHttpCommand = async (cmd: Record<string, unknown>) => {
+    if (!activeSession) return;
+    // Pointer/key telemetry is cosmetic and would exhaust the API rate limit over HTTP.
+    if (cmd.type === 'pointerInput' || cmd.type === 'keyInput') return;
+
+    const isNavigation = ['navigate', 'search', 'back', 'forward', 'reload'].includes(String(cmd.type));
+    if (isNavigation) {
+      setViewportState((prev) =>
+        prev
+          ? {
+              ...prev,
+              tabs: prev.tabs.map((t) =>
+                t.id === (cmd.tabId || prev.activeTabId) ? { ...t, loading: true } : t
+              ),
+            }
+          : prev
+      );
+    }
+
+    try {
+      const res = await apiClient.sendSessionCommand(token, activeSession.id, cmd);
+      setViewportState(res.state);
+      setLaunchError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Remote command failed.';
+      if (/expired|revoked|not found/i.test(message)) {
+        handleSessionEnded('Session expired or revoked. Launch a new session to continue.');
+        return;
+      }
+      setLaunchError(message);
+      setViewportState((prev) =>
+        prev ? { ...prev, tabs: prev.tabs.map((t) => ({ ...t, loading: false })) } : prev
+      );
+    }
+  };
+
+  const lastPointerSentRef = useRef(0);
+
   const sendCommand = (cmd: Record<string, unknown>) => {
+    if (transportRef.current === 'http') {
+      void sendHttpCommand(cmd);
+      return;
+    }
+    if (cmd.type === 'pointerInput') {
+      const now = Date.now();
+      if (now - lastPointerSentRef.current < 500) return;
+      lastPointerSentRef.current = now;
+    }
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(cmd));
     }
   };
 
-  // Connect WebSocket whenever activeSession changes
+  // Connect whenever activeSession changes: WebSocket first, HTTPS fallback when the host
+  // can't upgrade connections (Vercel Functions, some proxies and corporate networks).
   useEffect(() => {
     if (!activeSession || activeSession.sessionStatus !== 'active') {
       if (wsRef.current) {
@@ -125,8 +183,43 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
     }
 
     let cancelled = false;
+    let openTimer: number | undefined;
     setTerminationNotice(null);
     setWsStatus('connecting');
+
+    const switchToHttp = async () => {
+      if (cancelled || transportRef.current === 'http') return;
+      transportRef.current = 'http';
+      setTransport('http');
+      if (openTimer) window.clearTimeout(openTimer);
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.close();
+      }
+      try {
+        const res = await apiClient.getViewportState(token, activeSession.id);
+        if (cancelled) return;
+        setViewportState(res.state);
+        setWsStatus('connected');
+        setLaunchError(null);
+        onSessionEventsUpdated();
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : 'Unable to reach remote session.';
+        if (/expired|revoked|not found/i.test(message)) {
+          handleSessionEnded('Session expired or revoked. Launch a new session to continue.');
+        } else {
+          setWsStatus('disconnected');
+          setLaunchError(message);
+        }
+      }
+    };
+
+    transportRef.current = 'ws';
+    setTransport('ws');
 
     (async () => {
       try {
@@ -135,10 +228,17 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
 
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${proto}//${window.location.host}${ticketRes.wsPath}`;
+        let opened = false;
         const ws = new WebSocket(wsUrl);
         wsRef.current = ws;
 
+        openTimer = window.setTimeout(() => {
+          if (!opened) void switchToHttp();
+        }, 4000);
+
         ws.onopen = () => {
+          opened = true;
+          if (openTimer) window.clearTimeout(openTimer);
           if (!cancelled) {
             setWsStatus('connected');
             onSessionEventsUpdated();
@@ -155,37 +255,50 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
             if (msg.type === 'viewport:state') {
               setViewportState(msg.state);
             } else if (msg.type === 'session:terminated') {
-              setWsStatus('terminated');
-              setTerminationNotice(msg.reason || 'Remote session terminated.');
-              onSessionChanged(null);
-              onSessionEventsUpdated();
+              handleSessionEnded(msg.reason || 'Remote session terminated.');
             }
           } catch {
             // Ignore malformed socket frames
           }
         };
 
-        ws.onclose = () => {
-          if (!cancelled) {
-            setWsStatus((prev) => (prev === 'terminated' ? 'terminated' : 'disconnected'));
+        ws.onerror = () => {
+          if (!opened) void switchToHttp();
+        };
+
+        ws.onclose = (event) => {
+          if (cancelled) return;
+          if (event.code === 4003) {
+            handleSessionEnded(event.reason || 'Remote session terminated.');
+            return;
           }
+          setWsStatus((prev) => {
+            if (prev === 'terminated') return prev;
+            void switchToHttp();
+            return 'connecting';
+          });
         };
       } catch (err) {
-        if (!cancelled) {
-          setWsStatus('disconnected');
-          setLaunchError(err instanceof Error ? err.message : 'Unable to obtain connection ticket.');
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : 'Unable to obtain connection ticket.';
+        if (/expired|revoked|not found|cannot accept/i.test(message)) {
+          handleSessionEnded('Session expired or revoked. Launch a new session to continue.');
+        } else {
+          void switchToHttp();
         }
       }
     })();
 
     return () => {
       cancelled = true;
+      if (openTimer) window.clearTimeout(openTimer);
       if (wsRef.current) {
+        wsRef.current.onclose = null;
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [activeSession?.id, token]);
+  }, [activeSession?.id, token, connectAttempt]);
 
   // Navigate if user clicked a search result to open in remote browser
   useEffect(() => {
@@ -492,7 +605,9 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
 
           {!page ? (
             <div className="max-w-2xl mx-auto mt-16 text-center text-sm text-zinc-400">
-              Connecting over authenticated WebSocket gateway...
+              {wsStatus === 'disconnected'
+                ? 'Gateway unreachable. Use Stream Diagnostics to reconnect.'
+                : 'Connecting to authenticated remote gateway...'}
             </div>
           ) : page.blockedReason ? (
             <div className="max-w-2xl mx-auto mt-8 p-6 rounded-xl border border-red-500/40 bg-red-950/20">
@@ -615,7 +730,10 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {(page.imageSourceUrl || (page.videoSourceUrl && !page.videoSourceUrl.includes('.m3u8'))) && (
+                    {(page.imageSourceUrl ||
+                      (page.videoSourceUrl &&
+                        page.videoSourceUrl.startsWith('/api/v1/media/proxy') &&
+                        !page.videoSourceUrl.includes('.m3u8'))) && (
                       <button
                         type="button"
                         disabled={sealingMedia}
@@ -1138,11 +1256,7 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
             wsStatus={wsStatus}
             viewportState={viewportState}
             onClose={() => setShowDiagnosticsPanel(false)}
-            onRefreshStream={() => {
-              if (wsRef.current) {
-                wsRef.current.close();
-              }
-            }}
+            onRefreshStream={() => setConnectAttempt((n) => n + 1)}
           />
         )}
       </div>
@@ -1179,6 +1293,7 @@ export const RemoteBrowser: React.FC<RemoteBrowserProps> = ({
       <ConnectionStatus
         session={activeSession}
         wsStatus={wsStatus}
+        transport={transport}
         lastInteraction={viewportState?.lastInteraction || 'Waiting for stream'}
       />
     </div>
