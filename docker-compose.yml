@@ -1,0 +1,47 @@
+# ROOH BROWSER & CLOUD — Development & Multi-Service Stack
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: rooh_browser
+      POSTGRES_USER: rooh_app
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-change_me_local_only}
+    volumes:
+      - ./infrastructure/database/001_initial_schema.sql:/docker-entrypoint-initdb.d/001_initial_schema.sql:ro
+      - ./infrastructure/database/002_v2_features.sql:/docker-entrypoint-initdb.d/002_v2_features.sql:ro
+      - ./infrastructure/database/003_v2_ultimate_expansion.sql:/docker-entrypoint-initdb.d/003_v2_ultimate_expansion.sql:ro
+    networks:
+      - rooh_control_plane
+
+  searxng:
+    image: searxng/searxng:latest
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+    volumes:
+      - ./services/search/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      - rooh_control_plane
+
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      SEARXNG_URL: http://searxng:8080
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      TOR_GATEWAY_URL: ${TOR_GATEWAY_URL:-}
+      KASMVNC_ORCHESTRATOR_URL: ${KASMVNC_ORCHESTRATOR_URL:-}
+      SESSION_SECRET: ${SESSION_SECRET}
+    depends_on:
+      - postgres
+      - searxng
+    networks:
+      - rooh_control_plane
+
+networks:
+  rooh_control_plane:
+    driver: bridge

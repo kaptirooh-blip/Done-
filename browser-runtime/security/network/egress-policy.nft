@@ -1,0 +1,28 @@
+# ROOH BROWSER V1.0 — Container Network Egress Policy (nftables)
+# Applied inside dedicated session network namespace
+
+table inet rooh_egress {
+  chain output {
+    type filter hook output priority 0; policy drop;
+
+    # Allow loopback inside session namespace only (for local Xvfb / KasmVNC IPC)
+    oifname "lo" accept
+
+    # Block cloud metadata endpoints (AWS / GCP / Azure IMDS)
+    ip daddr 169.254.0.0/16 reject with icmp type admin-prohibited
+
+    # Block RFC1918 and CGNAT internal infrastructure ranges
+    ip daddr 10.0.0.0/8 reject with icmp type admin-prohibited
+    ip daddr 172.16.0.0/12 reject with icmp type admin-prohibited
+    ip daddr 192.168.0.0/16 reject with icmp type admin-prohibited
+    ip daddr 100.64.0.0/10 reject with icmp type admin-prohibited
+
+    # Block IPv6 link-local & ULA
+    ip6 daddr fe80::/10 reject with icmpv6 type admin-prohibited
+    ip6 daddr fc00::/7 reject with icmpv6 type admin-prohibited
+
+    # Controlled HTTP/HTTPS outbound traffic only (Tor mode overrides to Tor SOCKS gateway only)
+    tcp dport { 80, 443 } ct state new,established accept
+    udp dport 53 ip daddr @approved_dns accept
+  }
+}
